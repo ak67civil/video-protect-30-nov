@@ -39,12 +39,13 @@ async def catchup_loop(ctx) -> None:
 
 
 async def backup_loop(ctx) -> None:
-    """Send a backup to the backup channel every BACKUP_EVERY_HOURS hours."""
-    if not ctx.settings.backup_channel_id:
-        return
-    interval = ctx.settings.backup_every_hours * 3600
+    """Send a backup to the backup channel at the configured interval (read live, so /setbackup applies at once)."""
     while True:
         try:
+            if not ctx.settings.backup_channel_id:
+                await asyncio.sleep(60)
+                continue
+            interval = ctx.settings.backup_every_hours * 3600
             last = float(await ctx.db.get_setting(BACKUP_KEY, 0) or 0)
             wait = last + interval - time.time()
             if wait > 0:
