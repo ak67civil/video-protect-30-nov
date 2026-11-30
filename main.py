@@ -14,6 +14,7 @@ from db import Database
 from handlers import register_all
 from access import Access
 from backup import auto_restore
+from backup_setup import load_saved
 from indexer import IndexService
 from limits import LimitService
 from peers import load_peers, peer_loop
@@ -54,6 +55,7 @@ async def main() -> None:
     ctx.publisher = Publisher(ctx)
     ctx.indexer = IndexService(ctx)
     ctx.support = SupportService(ctx)
+    await load_saved(ctx)          # backup channel / interval chosen inside Telegram
     await ctx.limits.migrate_legacy()
     await ctx.access.load()
     await ctx.support.load()
