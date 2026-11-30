@@ -1,4 +1,5 @@
 """Handler registration."""
+import backup_setup
 import channel
 import limit_ui
 import ops
@@ -14,5 +15,6 @@ def register_all(client, ctx) -> None:
     limit_ui.register(client, ctx)
     storage.register(client, ctx)   # before ops: /database shows storage, not the stats page
     ops.register(client, ctx)
+    backup_setup.register(client, ctx)
     peers.register(client, ctx)
     user.register(client, ctx)   # last: contains the catch-all support relay
