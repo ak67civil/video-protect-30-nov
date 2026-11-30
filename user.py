@@ -39,6 +39,8 @@ STAFF_HELP = f"""{heading('🛠', 'Admin panel')}
 /add &lt;id&gt; · /remove &lt;id&gt; — manage admins (owner)
 /setgroup — send inside the support group
 /backup · /restore — database backup (owner)
+/setbackup — send inside the backup channel (owner)
+/backupevery &lt;hours&gt; — backup interval (owner)
 /cancel — stop the current step"""
 
 
