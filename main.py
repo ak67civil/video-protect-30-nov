@@ -16,6 +16,7 @@ from access import Access
 from backup import auto_restore
 from indexer import IndexService
 from limits import LimitService
+from peers import load_peers, peer_loop
 from maintenance import backup_loop, catchup_loop, maintenance_loop, wake_pending
 from publisher import Publisher
 from support import SupportService
@@ -61,6 +62,7 @@ async def main() -> None:
 
     await client.start()
     ctx.bot_username = (await client.get_me()).username
+    await load_peers(ctx)         # channel addresses survive restarts
     if await auto_restore(ctx):   # empty database + pinned backup -> recover by itself
         await ctx.access.load()
         await ctx.support.load()
@@ -68,7 +70,7 @@ async def main() -> None:
     log.info("Started as @%s with %s pair(s)", ctx.bot_username, sum(len(v) for v in ctx.pairs_by_source.values()))
     await wake_pending(ctx)
     background = [asyncio.create_task(catchup_loop(ctx)), asyncio.create_task(maintenance_loop(ctx)),
-                  asyncio.create_task(backup_loop(ctx))]
+                  asyncio.create_task(backup_loop(ctx)), asyncio.create_task(peer_loop(ctx))]
     try:
         await idle()
     finally:
