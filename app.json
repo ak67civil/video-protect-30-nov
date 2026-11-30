@@ -1,0 +1,17 @@
+{
+  "name": "Video Protection Bot",
+  "description": "Publishes protected View buttons for videos and PDFs, with daily limits, statistics and support topics.",
+  "stack": "heroku-24",
+  "env": {
+    "API_ID": {"description": "From https://my.telegram.org", "required": true},
+    "API_HASH": {"description": "From https://my.telegram.org", "required": true},
+    "BOT_TOKEN": {"description": "From @BotFather", "required": true},
+    "OWNER_ID": {"description": "Your numeric Telegram user ID", "required": true},
+    "MONGO_URI": {"description": "MongoDB Atlas connection string", "required": true},
+    "DB_NAME": {"value": "protection_bot", "required": false},
+    "TIMEZONE": {"value": "Asia/Kolkata", "required": false},
+    "BACKUP_CHANNEL_ID": {"description": "Optional private channel ID for automatic backups", "required": false}
+  },
+  "formation": {"worker": {"quantity": 1, "size": "eco"}},
+  "buildpacks": [{"url": "heroku/python"}]
+}
