@@ -1,14 +1,16 @@
-"""Background loops: catching missed posts and daily housekeeping."""
+"""Background loops: catching missed posts, periodic backups and daily housekeeping."""
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from backup import automatic_backup
 from ingest import SCAN_CHUNK, scan_range
 
 log = logging.getLogger(__name__)
 MAINTENANCE_KEY = "last_maintenance_day"
+BACKUP_KEY = "last_backup_ts"
 
 
 async def wake_pending(ctx) -> None:
@@ -36,8 +38,27 @@ async def catchup_loop(ctx) -> None:
             log.exception("Catch-up pass failed")
 
 
+async def backup_loop(ctx) -> None:
+    """Send a backup to the backup channel every BACKUP_EVERY_HOURS hours."""
+    if not ctx.settings.backup_channel_id:
+        return
+    interval = ctx.settings.backup_every_hours * 3600
+    while True:
+        try:
+            last = float(await ctx.db.get_setting(BACKUP_KEY, 0) or 0)
+            wait = last + interval - time.time()
+            if wait > 0:
+                await asyncio.sleep(min(wait, 600))
+                continue
+            await automatic_backup(ctx)
+            await ctx.db.set_setting(BACKUP_KEY, time.time())
+        except Exception:
+            log.exception("Backup loop failed")
+            await asyncio.sleep(300)
+
+
 async def maintenance_loop(ctx) -> None:
-    """Once per local day: purge old logs and send a backup."""
+    """Once per local day: purge old logs."""
     while True:
         try:
             today = ctx.clock.today()
@@ -45,7 +66,6 @@ async def maintenance_loop(ctx) -> None:
                 await ctx.db.set_setting(MAINTENANCE_KEY, today)
                 removed = await ctx.db.purge_old(ctx.settings.view_log_retention_days, today)
                 log.info("Maintenance: %s old view-log rows removed", removed)
-                await automatic_backup(ctx)
         except Exception:
             log.exception("Maintenance failed")
         await asyncio.sleep(600)
