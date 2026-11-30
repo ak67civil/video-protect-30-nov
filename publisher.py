@@ -42,6 +42,15 @@ def render_post_text(post: dict) -> str:
     return f"{title}\n{esc(name)}" if name else title
 
 
+def text_chunks(post: dict) -> List[str]:
+    """A plain-text post as one or more messages (Telegram allows 4096 characters)."""
+    html = post.get("html") or ""
+    if 0 < len(html) <= 4000:
+        return [html]
+    plain = post.get("caption") or ""
+    return [esc(plain[i : i + 4000]) for i in range(0, len(plain), 4000)] or [esc(plain)]
+
+
 class Publisher:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -113,14 +122,18 @@ class Publisher:
         target = pair["target_id"]
         done, failed, reason = 0, 0, ""
         for index, post in enumerate(posts):
-            text = render_post_text(post)
-            keyboard = markup([[link_btn("👁 View", self.ctx.view_link(post["_id"]))]])
+            is_text = post.get("kind") == "text"
+            chunks = text_chunks(post) if is_text else [render_post_text(post)]
+            keyboard = None if is_text else markup([[link_btn("👁 View", self.ctx.view_link(post["_id"]))]])
             try:
-                sent = await with_retry(
-                    lambda text=text, keyboard=keyboard: client.send_message(
-                        target, text, reply_markup=keyboard, protect_content=True, disable_web_page_preview=True
+                sent = None
+                for chunk in chunks:
+                    message = await with_retry(
+                        lambda chunk=chunk, keyboard=keyboard: client.send_message(
+                            target, chunk, reply_markup=keyboard, protect_content=True, disable_web_page_preview=True
+                        )
                     )
-                )
+                    sent = sent or message
             except Exception as exc:
                 reason = f"{error_name(exc)}: {exc}"[:200]
                 log.error("Pair %s: could not publish %s (%s)", pair["_id"], post["_id"], reason)
@@ -143,4 +156,4 @@ class Publisher:
                 f"⚠️ <b>Publishing problem</b>\n\nPair <b>#{pair['_id']}</b> ({esc(pair.get('target_title', ''))}): "
                 f"{failed} post(s) could not be published.\n<code>{esc(reason)}</code>\n\n"
                 "Fix the cause (usually bot rights), then use /pairs → Retry failed."
-            )
+              )
