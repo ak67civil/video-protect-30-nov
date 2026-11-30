@@ -179,22 +179,23 @@ class Database:
 
         Returns "again" (already opened today, free), "ok" (slot taken) or "limit"."""
         key = f"{user_id}:{day}"
-        doc = await self.daily.find_one({"_id": key}, {"items": 1})
-        if doc and post_id in doc.get("items", []):
-            return "again"
-        try:
+        try:  # make sure today's record exists; a parallel tap may create it first
             await self.daily.update_one(
-                {
-                    "_id": key,
-                    "items": {"$ne": post_id},
-                    "$expr": {"$lt": [{"$size": {"$ifNull": ["$items", []]}}, limit]},
-                },
-                {"$addToSet": {"items": post_id}, "$setOnInsert": {"user": user_id, "day": day, "taps_over": 0}},
+                {"_id": key},
+                {"$setOnInsert": {"user": user_id, "day": day, "taps_over": 0, "items": []}},
                 upsert=True,
             )
         except DuplicateKeyError:
-            return "limit"
-        return "ok"
+            pass
+        doc = await self.daily.find_one({"_id": key}, {"items": 1})
+        if doc and post_id in doc.get("items", []):
+            return "again"
+        # "items.<limit-1>" does not exist  <=>  fewer than `limit` items are stored
+        result = await self.daily.update_one(
+            {"_id": key, "items": {"$ne": post_id}, f"items.{limit - 1}": {"$exists": False}},
+            {"$addToSet": {"items": post_id}},
+        )
+        return "ok" if result.modified_count else "limit"
 
     async def release_slot(self, user_id: int, day: str, post_id: str) -> None:
         await self.daily.update_one({"_id": f"{user_id}:{day}"}, {"$pull": {"items": post_id}})
