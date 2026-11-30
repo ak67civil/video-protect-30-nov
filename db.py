@@ -174,15 +174,15 @@ class Database:
         return out
 
     # ------------------------------------------------------------ daily limits
-    async def claim_slot(self, user_id: int, day: str, post_id: str, limit: int) -> str:
-        """Atomically take one of the user's daily slots.
+    async def claim_slot(self, user_id: int, day: str, pair_id: int, post_id: str, limit: int) -> str:
+        """Atomically take one of the user's daily slots for one channel (pair).
 
         Returns "again" (already opened today, free), "ok" (slot taken) or "limit"."""
-        key = f"{user_id}:{day}"
+        key = f"{user_id}:{day}:{pair_id}"
         try:  # make sure today's record exists; a parallel tap may create it first
             await self.daily.update_one(
                 {"_id": key},
-                {"$setOnInsert": {"user": user_id, "day": day, "taps_over": 0, "items": []}},
+                {"$setOnInsert": {"user": user_id, "day": day, "pair": pair_id, "taps_over": 0, "items": []}},
                 upsert=True,
             )
         except DuplicateKeyError:
@@ -197,14 +197,19 @@ class Database:
         )
         return "ok" if result.modified_count else "limit"
 
-    async def release_slot(self, user_id: int, day: str, post_id: str) -> None:
-        await self.daily.update_one({"_id": f"{user_id}:{day}"}, {"$pull": {"items": post_id}})
+    async def release_slot(self, user_id: int, day: str, pair_id: int, post_id: str) -> None:
+        await self.daily.update_one({"_id": f"{user_id}:{day}:{pair_id}"}, {"$pull": {"items": post_id}})
 
-    async def count_over_limit_tap(self, user_id: int, day: str) -> int:
+    async def count_over_limit_tap(self, user_id: int, day: str, pair_id: int) -> int:
         doc = await self.daily.find_one_and_update(
-            {"_id": f"{user_id}:{day}"}, {"$inc": {"taps_over": 1}}, return_document=ReturnDocument.AFTER
+            {"_id": f"{user_id}:{day}:{pair_id}"}, {"$inc": {"taps_over": 1}}, return_document=ReturnDocument.AFTER
         )
         return int(doc.get("taps_over", 0)) if doc else 0
+
+    async def migrate_pair_limits(self, default: int) -> int:
+        """One-time step: pairs created before per-channel limits get the old global value."""
+        res = await self.pairs.update_many({"daily_limit": {"$exists": False}}, {"$set": {"daily_limit": default}})
+        return res.modified_count
 
     # ------------------------------------------------------------------- views
     async def log_view(self, user_id: int, post: dict, day: str) -> None:
