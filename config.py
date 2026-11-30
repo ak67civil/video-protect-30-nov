@@ -42,6 +42,7 @@ class Settings:
     catchup_interval_seconds: float = 60.0
     warn_after_taps: int = 5
     backup_channel_id: Optional[int] = None
+    backup_every_hours: float = 6.0
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -65,4 +66,5 @@ class Settings:
             catchup_interval_seconds=_number(env, "CATCHUP_INTERVAL_SECONDS", 60.0, float, 10),
             warn_after_taps=_number(env, "WARN_AFTER_TAPS", 5, int, 1),
             backup_channel_id=int(backup) if backup else None,
+            backup_every_hours=_number(env, "BACKUP_EVERY_HOURS", 6.0, float, 1),
         )
