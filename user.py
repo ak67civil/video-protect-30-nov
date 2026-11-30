@@ -29,7 +29,7 @@ STAFF_HELP = f"""{heading('🛠', 'Admin panel')}
 /backfill &lt;n&gt; &lt;first&gt; &lt;last&gt; — import older uploads
 
 <b>Users</b>
-/limit — daily limit per user
+/limit [pair id] — daily limit of each channel
 /stats — statistics · /users — CSV export
 /user &lt;id&gt; — user details · /block · /unblock
 /broadcast — message every user
