@@ -1,122 +1,156 @@
-"""Remembers channel access hashes so the bot can reach its channels after a restart.
-
-Heroku wipes the disk on every restart and the bot logs in with an in-memory session,
-so Telegram's address book of channels is empty at start-up. A private channel cannot be
-found by its ID alone: the bot also needs the channel's access hash. The hashes are kept
-in MongoDB and loaded again on every start."""
+"""Channel pairs: the connect wizard, /pairs, index and removal."""
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
-from typing import Dict, Optional, Set
 
 from pyrogram import filters
-from pyrogram.raw import functions
-from pyrogram.raw.types import InputChannel
 
-from common import staff_filter
+from clock import utcnow
+from links import LinkError
 from text import esc
+from ui import btn, grid, heading, markup, nav_row, page_count
+from common import not_command, session_filter, staff_filter
+from backup import log_event
+from channels import join_link, missing_rights, resolve_channel
+from limit_ui import limit_label
+from ingest import scan_range
 
 log = logging.getLogger(__name__)
-PEER_LOOP_SECONDS = 120
-_stored: Dict[int, int] = {}   # chat id -> access hash already saved in this process
+PAGE_SIZE = 6
+MAX_BACKFILL = 5000
+
+ASK_SOURCE = (
+    f"{heading('🔗', 'Connect channels', 'Step 1 of 2')}\n"
+    "Send the <b>source</b> channel (where you upload normal videos and PDFs).\n\n"
+    "• Forward any message from it, or\n• send a message link, an @username or the channel ID.\n\n"
+    "The bot must be an admin of the channel.  /cancel to stop."
+)
+ASK_TARGET = (
+    f"{heading('🔗', 'Connect channels', 'Step 2 of 2')}\n"
+    "✅ Source saved: <b>{source}</b>\n\n"
+    "Now send the <b>target</b> channel (where protected posts with the 👁 View button are published).\n"
+    "The bot needs the <i>Post messages</i> and <i>Delete messages</i> rights there.  /cancel to stop."
+)
 
 
-def _raw_id(chat_id: int) -> int:
-    text = str(chat_id)
-    return int(text[4:]) if text.startswith("-100") else abs(int(chat_id))
+def _link_line(label: str, title: str, url) -> str:
+    if url:
+        return f'{label} <a href="{url}">{esc(title)}</a>\n      <code>{esc(url)}</code>'
+    return f"{label} <b>{esc(title)}</b>\n      <i>no join link available</i>"
 
 
-async def seed(client, chat_id: int, access_hash: int) -> bool:
-    """Teach the running client how to reach a channel."""
-    try:
-        result = await client.invoke(
-            functions.channels.GetChannels(id=[InputChannel(channel_id=_raw_id(chat_id), access_hash=access_hash)])
+def pair_block(pair: dict, number: int) -> str:
+    return (
+        f"<b>{number:02d}.</b> Pair <code>#{pair['_id']}</code>\n"
+        f"{_link_line('📥', pair['source_title'], pair.get('source_link'))}\n"
+        f"{_link_line('📤', pair['target_title'], pair.get('target_link'))}\n"
+        f"      👁 {pair.get('views', 0)} views · ⏳ {limit_label(pair)}"
+    )
+
+
+async def render_list(ctx, page: int):
+    pairs = await ctx.db.list_pairs()
+    if not pairs:
+        return (
+            f"{heading('🔗', 'Channel pairs')}\nNo channels connected yet.\nUse /connect to add your first pair.",
+            markup([]),
         )
-        await client.fetch_peers(result.chats)
-        return True
-    except Exception as exc:
-        log.warning("Could not load channel %s: %s", chat_id, exc)
-        return False
+    pages = page_count(len(pairs), PAGE_SIZE)
+    page = min(max(page, 0), pages - 1)
+    chunk = pairs[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    blocks = [pair_block(p, page * PAGE_SIZE + i + 1) for i, p in enumerate(chunk)]
+    text = f"{heading('🔗', 'Channel pairs', f'{len(pairs)} connected')}\n\n" + "\n\n".join(blocks)
+    buttons = [btn(f"{page * PAGE_SIZE + i + 1:02d}", f"pm:{p['_id']}") for i, p in enumerate(chunk)]
+    rows = grid(buttons, 6) + [nav_row("pg", page, pages)]
+    return text, markup(rows)
 
 
-async def remember(ctx, chat_id: int) -> Optional[int]:
-    """Save the access hash of a channel the bot can currently reach."""
-    try:
-        peer = await ctx.client.resolve_peer(chat_id)
-    except Exception:
-        return None
-    access_hash = getattr(peer, "access_hash", None)
-    if access_hash is None:
-        return None
-    if _stored.get(chat_id) != access_hash:
-        await ctx.db.db["peers"].update_one({"_id": chat_id}, {"$set": {"hash": access_hash}}, upsert=True)
-        _stored[chat_id] = access_hash
-    return access_hash
-
-
-async def known_ids(ctx) -> Set[int]:
-    ids: Set[int] = set()
-    for pair in await ctx.db.list_pairs():
-        ids.update((pair["source_id"], pair["target_id"]))
-    if ctx.support.group_id:
-        ids.add(ctx.support.group_id)
-    if ctx.settings.backup_channel_id:
-        ids.add(ctx.settings.backup_channel_id)
-    return ids
-
-
-async def load_peers(ctx) -> int:
-    """Called once at start-up, before anything is sent."""
-    hashes: Dict[int, int] = {}
-    for doc in await ctx.db.db["peers"].find().to_list(None):
-        hashes[doc["_id"]] = doc["hash"]
-    fallback = (os.environ.get("BACKUP_CHANNEL_HASH") or "").strip()
-    if ctx.settings.backup_channel_id and fallback.lstrip("-").isdigit():
-        hashes.setdefault(ctx.settings.backup_channel_id, int(fallback))
-    loaded = 0
-    for chat_id, access_hash in hashes.items():
-        if await seed(ctx.client, chat_id, access_hash):
-            _stored[chat_id] = access_hash
-            loaded += 1
-    log.info("Loaded %s/%s saved channel addresses", loaded, len(hashes))
-    return loaded
-
-
-async def peer_loop(ctx) -> None:
-    """Keep saving the address of every channel the bot works with."""
-    while True:
-        try:
-            for chat_id in await known_ids(ctx):
-                await remember(ctx, chat_id)
-        except Exception:
-            log.exception("Peer loop failed")
-        await asyncio.sleep(PEER_LOOP_SECONDS)
+async def render_detail(ctx, pair_id: int):
+    pair = await ctx.db.get_pair(pair_id)
+    if not pair:
+        return "This pair no longer exists.", markup([[btn("⬅️ Back", "pg:0")]])
+    counts = await ctx.db.pair_post_counts(pair_id)
+    error = f"\n⚠️ Last error: <code>{esc(pair['last_error'])}</code>" if pair.get("last_error") else ""
+    text = (
+        f"{heading('🔗', f'Pair #{pair_id}')}\n"
+        f"{_link_line('📥', pair['source_title'], pair.get('source_link'))}\n"
+        f"{_link_line('📤', pair['target_title'], pair.get('target_link'))}\n\n"
+        f"✅ Published: <b>{counts.get('published', 0)}</b>\n"
+        f"⏳ Waiting: <b>{counts.get('pending', 0)}</b>\n"
+        f"❌ Failed: <b>{counts.get('failed', 0)}</b>\n"
+        f"👁 Views: <b>{pair.get('views', 0)}</b>\n"
+        f"⏳ Daily limit: <b>{limit_label(pair)}</b>\n"
+        f"🗓 Added: {ctx.clock.format(pair.get('created_at'))}{error}"
+    )
+    keyboard = markup([
+        [btn("🗂 Rebuild index", f"pi:{pair_id}"), btn("🔁 Retry failed", f"pr:{pair_id}")],
+        [btn("⏳ Change limit", f"lm:{pair_id}"), btn("🗑 Remove pair", f"pd:{pair_id}")],
+        [btn("⬅️ Back to list", "pg:0")],
+    ])
+    return text, keyboard
 
 
 def register(client, ctx) -> None:
     staff = staff_filter(ctx)
 
-    @client.on_message(filters.channel, group=-2)
-    async def remember_on_post(_, message):
-        """Any post seen in a channel the bot works with teaches it that channel's address."""
-        if message.chat and message.chat.id in await known_ids(ctx):
-            await remember(ctx, message.chat.id)
-        message.continue_propagation()
+    @client.on_message(filters.private & filters.command(["connect", "addpair"]) & staff)
+    async def connect_cmd(_, message):
+        ctx.sessions[message.from_user.id] = {"flow": "connect", "step": "source"}
+        await message.reply_text(ASK_SOURCE)
 
-    @client.on_message(filters.private & staff & filters.forwarded, group=3)
-    async def remember_forward(_, message):
-        chat = getattr(message, "forward_from_chat", None)
-        if chat is None:
+    @client.on_message(filters.private & session_filter(ctx, "connect") & not_command & staff, group=1)
+    async def connect_step(_, message):
+        session = ctx.sessions[message.from_user.id]
+        need_post = session["step"] == "target"
+        try:
+            chat = await resolve_channel(client, message)
+            missing = await missing_rights(client, chat, need_post)
+        except LinkError as exc:
+            await message.reply_text(f"❌ {esc(exc)}")
             return
-        access_hash = await remember(ctx, chat.id)
-        if access_hash is None or ctx.sessions.get(message.from_user.id):
-            return   # unknown channel, or the admin is inside a wizard: stay quiet
-        text = f"🔑 <b>Channel remembered</b>\n{esc(chat.title)}\n<code>{chat.id}</code>"
-        if chat.id == ctx.settings.backup_channel_id:
-            text += (
-                "\n\nFor recovery after a total data loss, also add this Heroku Config Var:\n"
-                f"<code>BACKUP_CHANNEL_HASH</code> = <code>{access_hash}</code>"
+        if missing:
+            await message.reply_text(
+                f"❌ The bot must <b>{' and '.join(missing)}</b> in <b>{esc(chat.title)}</b>.\n"
+                "Fix the admin rights and send the channel again."
             )
-        await message.reply_text(text)
+            return
+        info = {"id": chat.id, "title": chat.title, "username": getattr(chat, "username", None)}
+        if session["step"] == "source":
+            session.update(step="target", source=info)
+            await message.reply_text(ASK_TARGET.format(source=esc(chat.title)))
+            return
+        source = session["source"]
+        if source["id"] == info["id"]:
+            await message.reply_text("❌ Source and target must be different channels. Send the target channel.")
+            return
+        if await ctx.db.find_pair(source["id"], info["id"]):
+            ctx.sessions.pop(message.from_user.id, None)
+            await message.reply_text("ℹ️ These two channels are already connected. See /pairs.")
+            return
+        source_chat = await client.get_chat(source["id"])
+        pair_id = await ctx.db.next_pair_id()
+        pair = {
+            "_id": pair_id,
+            "source_id": source["id"], "source_title": source["title"], "source_username": source["username"],
+            "source_link": await join_link(client, source_chat),
+            "target_id": info["id"], "target_title": info["title"], "target_username": info["username"],
+            "target_link": await join_link(client, chat),
+            "created_at": utcnow(), "created_by": message.from_user.id,
+            "active": True, "views": 0, "scan_from": 0, "index_ids": [], "daily_limit": 0,
+        }
+        await ctx.db.insert_pair(pair)
+        await ctx.reload_pairs()
+        ctx.sessions.pop(message.from_user.id, None)
+        await log_event(
+            ctx,
+            f"🆕 <b>New pair #{pair_id}</b>\n🆔 Pair ID: <code>{pair_id}</code>\n"
+            f"📥 Source: {esc(pair['source_title'])}\n      <code>{pair['source_id']}</code> · {esc(pair['source_link'] or 'no link')}\n"
+            f"📤 Target: {esc(pair['target_title'])}\n      <code>{pair['target_id']}</code> · {esc(pair['target_link'] or 'no link')}\n"
+            f"🗓 {ctx.clock.format(pair['created_at'])}",
+        )
+        await message.reply_text(
+            f"{heading('✅', 'Pair connected')}\n🆔 Pair ID: <code>{pair_id}</code>\n"
+            f"{_link_line('📥', pair['source_title'], pair['source_link'])}\n"
+            f"{_link_line('📤', pair['target_title'], pair['target_link'])}\n\n"
+            "From now on every new video or PDF in the source is published in the target with a 👁 View button.\n\n"
+            "⚠️ In the <b>target</b> channel open <i>Manage channel → Restrict sa
