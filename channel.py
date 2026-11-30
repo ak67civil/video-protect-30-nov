@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 
 
 def register(client, ctx) -> None:
-    @client.on_message(filters.channel & (filters.video | filters.document), group=-1)
+    @client.on_message(filters.channel & (filters.video | filters.document | filters.text), group=-1)
     async def source_post(_, message):
         pairs = ctx.pairs_by_source.get(message.chat.id)
         if not pairs:
