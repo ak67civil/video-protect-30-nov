@@ -14,7 +14,8 @@ SCAN_CHUNK = 100
 
 
 def media_of(message) -> Optional[dict]:
-    """Return {"kind", "file_id", "file_name"} for a video or PDF message, else None."""
+    """Return {"kind", "file_id", "file_name"} for a video or PDF message, else None.
+    Plain text messages are handled separately in build_post."""
     video = getattr(message, "video", None)
     if video is not None:
         return {"kind": "video", "file_id": video.file_id, "file_name": getattr(video, "file_name", None)}
@@ -31,9 +32,13 @@ def media_of(message) -> Optional[dict]:
 
 def build_post(pair_id: int, message) -> Optional[dict]:
     media = media_of(message)
-    if media is None:
-        return None
     caption = getattr(message, "caption", None)
+    if media is None:
+        text = getattr(message, "text", None)
+        if not text:
+            return None
+        media = {"kind": "text", "file_id": None, "file_name": None}
+        caption = text
     plain = str(caption) if caption else ""
     html = getattr(caption, "html", None) if caption else None
     section = parse_section(plain)
