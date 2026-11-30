@@ -1,4 +1,4 @@
-"""Owner/admin operations: limit, stats, users, broadcast, admins, backup."""
+"""Owner/admin operations: stats, users, broadcast, admins, backup."""
 from __future__ import annotations
 
 import asyncio
@@ -13,25 +13,11 @@ from ui import btn, heading, markup
 from common import (
     mention, not_command, owner_filter, parse_user_id, session_filter, staff_filter, user_line,
 )
+from limit_ui import limit_label
 from backup import send_backup
 from broadcast import progress_text, run_broadcast
 
 log = logging.getLogger(__name__)
-LIMIT_CHOICES = (1, 2, 3, 5, 10)
-
-
-def limit_panel(limit: int):
-    current = "Unlimited" if limit <= 0 else f"{limit} per day"
-    text = (
-        f"{heading('⏳', 'Daily limit')}\n"
-        f"Current: <b>{current}</b>\n\n"
-        "Each user can open this many <i>different</i> videos/PDFs per day. "
-        "Re-opening an item already opened today is free. The day resets at midnight; "
-        "owner and admins are never limited.\n\n"
-        "Choose a value, or type <code>/limit 4</code>."
-    )
-    row = [btn(("✅ " if limit == n else "") + str(n), f"lim:{n}") for n in LIMIT_CHOICES]
-    return text, markup([row, [btn(("✅ " if limit <= 0 else "") + "Unlimited", "lim:0")]])
 
 
 def register(client, ctx) -> None:
@@ -42,29 +28,6 @@ def register(client, ctx) -> None:
     async def noop(_, query):
         await query.answer()
 
-    # ---------------------------------------------------------------- limit
-    @client.on_message(filters.private & filters.command("limit") & staff)
-    async def limit_cmd(_, message):
-        args = message.command[1:]
-        if args:
-            word = args[0].lower()
-            if word in ("off", "unlimited"):
-                await ctx.limits.set_limit(0)
-            elif word.isdigit():
-                await ctx.limits.set_limit(int(word))
-            else:
-                await message.reply_text("Usage: <code>/limit 3</code> or <code>/limit off</code>")
-                return
-        text, keyboard = limit_panel(await ctx.limits.get_limit())
-        await message.reply_text(text, reply_markup=keyboard)
-
-    @client.on_callback_query(filters.regex(r"^lim:(\d+)$") & staff)
-    async def limit_cb(_, query):
-        await ctx.limits.set_limit(int(query.data.split(":")[1]))
-        text, keyboard = limit_panel(await ctx.limits.get_limit())
-        await query.message.edit_text(text, reply_markup=keyboard)
-        await query.answer("Saved")
-
     # ---------------------------------------------------------------- stats
     @client.on_message(filters.private & filters.command(["stats", "database"]) & staff)
     async def stats_cmd(_, message):
@@ -72,19 +35,20 @@ def register(client, ctx) -> None:
         data = await ctx.db.overview(clock.day_start_utc(), clock.today())
         pairs = await ctx.db.list_pairs()
         top = await ctx.db.top_users(5)
-        limit = await ctx.limits.get_limit()
         lines = [
             heading("📊", "Statistics", f"Day {clock.today()} · {clock.label}"),
             f"👥 Users: <b>{data['users']}</b>  (new today: <b>{data['new_today']}</b>)",
             f"🟢 Active today: <b>{data['active_today']}</b>",
             f"👁 Views: <b>{data['views_total']}</b>  (today: <b>{data['views_today']}</b>)",
             f"🚫 Blocked: <b>{data['banned']}</b>",
-            f"⏳ Daily limit: <b>{'Unlimited' if limit <= 0 else limit}</b>",
         ]
         if pairs:
             lines += ["", "<b>📡 Views by channel</b>"]
             for pair in sorted(pairs, key=lambda p: p.get("views", 0), reverse=True)[:10]:
-                lines.append(f"▫️ {esc(shorten(pair['target_title'], 32))} — <b>{pair.get('views', 0)}</b>")
+                lines.append(
+                    f"▫️ <b>#{pair['_id']}</b> {esc(shorten(pair['target_title'], 28))} — "
+                    f"<b>{pair.get('views', 0)}</b> views · {limit_label(pair)}"
+                )
         if top:
             lines += ["", "<b>🏆 Top viewers</b>"]
             for i, doc in enumerate(top, 1):
